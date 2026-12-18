@@ -1,0 +1,39 @@
+diff --git a/src/services/updater.rs b/src/services/updater.rs
+index 73bbfdc..a39b421 100644
+--- a/src/services/updater.rs
++++ b/src/services/updater.rs
+@@ -207,10 +207,10 @@ pub fn expected_checksum(checksums: &str, file: &str) -> Option<String> {
+     })
+ }
+ 
+-async fn fetch_text(url: &str) -> Result<String, String> {
++async fn fetch_text(url: &str, accept: &str) -> Result<String, String> {
+     let response = client::get(url)
+         .header("user-agent", "Wire Up")
+-        .header("accept", "application/octet-stream")
++        .header("accept", accept)
+         .timeout(60.seconds())
+         .send()
+         .await
+@@ -432,7 +432,7 @@ async fn install(tag: &str) -> Result<(), (Failure, Option<String>)> {
+         "https://api.github.com/repos/{}/releases/tags/{tag}",
+         updates::repository()
+     );
+-    let release = fetch_text(&url)
++    let release = fetch_text(&url, "application/vnd.github+json")
+         .await
+         .and_then(|text| serde_json::from_str::<Release>(&text).map_err(error_text))
+         .map_err(|output| (failure(&label, output), None))?;
+@@ -446,10 +446,10 @@ async fn install(tag: &str) -> Result<(), (Failure, Option<String>)> {
+             .ok_or_else(|| (failure(&label, format!("The {tag} release has no {name}.")), None))
+     };
+     let (archive_url, checksums_url, signature_url) = (asset(&archive_name)?, asset(CHECKSUMS)?, asset(SIGNATURE)?);
+-    let checksums = fetch_text(&checksums_url)
++    let checksums = fetch_text(&checksums_url, "application/octet-stream")
+         .await
+         .map_err(|output| (failure(&label, output), None))?;
+-    let signature = fetch_text(&signature_url)
++    let signature = fetch_text(&signature_url, "application/octet-stream")
+         .await
+         .map_err(|output| (failure(&label, output), None))?;
+ 

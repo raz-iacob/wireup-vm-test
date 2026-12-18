@@ -49,6 +49,10 @@ jobs:
                   sed -i '0,/^version = /s/^version = .*/version = "${{ matrix.version }}"/' Cargo.toml
                   grep -m1 '^version' Cargo.toml
 
+            - name: Apply the fixes under test
+              working-directory: app
+              run: git apply ../harness/patches/*.diff
+
             - name: Add migrations that fail
               if: matrix.failing
               run: cp harness/migrations/*.rs app/database/migrations/
@@ -85,6 +89,7 @@ jobs:
                   cp "$(find target -path '*/release/wireup' -type f | head -n 1)" package/wireup
                   cp -R public/build package/public/build
                   cp -R resources/views package/resources/views
+                  cp .env.example package/.env.example
                   tar -czf wireup-aarch64-linux.tar.gz -C package .
                   ls -la wireup-aarch64-linux.tar.gz
 

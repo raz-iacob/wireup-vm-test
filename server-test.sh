@@ -71,7 +71,7 @@ NEW_SHA=$(tar -xzOf "$WORK/v0.1.1/wireup-aarch64-linux.tar.gz" ./wireup | sha256
 OLD_SHA=$(tar -xzOf "$WORK/v0.1.0/wireup-aarch64-linux.tar.gz" ./wireup | sha256sum | cut -d' ' -f1)
 log "v0.1.0 binary $OLD_SHA"
 log "v0.1.1 binary $NEW_SHA"
-tar -tzf "$WORK/v0.1.0/wireup-aarch64-linux.tar.gz" | grep -q env.example || note "The release archive has no .env.example" "README step 2 says to create .env from it"
+tar -tzf "$WORK/v0.1.0/wireup-aarch64-linux.tar.gz" | grep -q env.example && pass "The release archive has .env.example" || fail "The release archive has .env.example"
 
 log "Install six sites"
 id wireup >/dev/null 2>&1 || useradd --system --create-home --home-dir "$ROOT" --shell /bin/bash wireup
@@ -84,22 +84,22 @@ for n in $SITES; do
     if is_mysql "$n"; then
         database="mysql://wireup:wireup@127.0.0.1:3306/site$n"
     else
-        database="sqlite://$dir/storage/app/database.sqlite?mode=rwc"
+        database="sqlite://$dir/storage/app/database.sqlite?mode=rwc\&journal_mode=wal\&synchronous=normal"
     fi
-    cat > "$dir/.env" <<ENV
-APP_NAME="Site $n"
-APP_ENV=production
-APP_DEBUG=false
-APP_KEY=
-APP_URL=http://site$n.test
-SERVER_PORT=800$n
-DATABASE_URL=$database
-MAIL_MAILER=log
-LOG_CHANNEL=stderr
-TRUSTED_PROXIES=127.0.0.1
-WIREUP_RELEASES_REPO=$REPO
-WIREUP_RELEASE_SIGNERS=$ROOT/allowed_signers
-ENV
+    cp "$dir/.env.example" "$dir/.env"
+    set_env() { if grep -q "^$1=" "$dir/.env"; then sed -i "s|^$1=.*|$1=$2|" "$dir/.env"; else echo "$1=$2" >> "$dir/.env"; fi; }
+    set_env APP_NAME "\"Site $n\""
+    set_env APP_ENV production
+    set_env APP_DEBUG false
+    set_env APP_KEY ""
+    set_env APP_URL "http://site$n.test"
+    set_env SERVER_PORT "800$n"
+    set_env DATABASE_URL "$database"
+    set_env MAIL_MAILER log
+    set_env TRUSTED_PROXIES 127.0.0.1
+    set_env WIREUP_RELEASES_REPO "$REPO"
+    set_env WIREUP_RELEASE_SIGNERS "$ROOT/allowed_signers"
+    grep -E "^(CACHE_STORE|SESSION_DRIVER|QUEUE_CONNECTION|APP_ENV|DATABASE_URL)=" "$dir/.env"
     chown -R wireup:wireup "$ROOT"
     wireup "$n" key:generate --force > "$WORK/install-$n.log" 2>&1
     wireup "$n" migrate --force >> "$WORK/install-$n.log" 2>&1
@@ -159,7 +159,7 @@ server {
 }
 CONF
 done
-nginx -t && systemctl reload nginx
+nginx -t && systemctl restart nginx
 for n in $SITES; do
     if wait_until 60 site_ok "$n"; then
         pass "Site $n serves through nginx" "home $(status_of "$n"), /login $(status_of "$n" /login)"
