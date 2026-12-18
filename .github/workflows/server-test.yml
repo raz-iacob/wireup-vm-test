@@ -1,0 +1,182 @@
+name: Server test
+
+on:
+    push:
+    workflow_dispatch:
+
+permissions:
+    contents: write
+
+concurrency:
+    group: server-test
+    cancel-in-progress: true
+
+env:
+    SOURCE_REPO: wire-up-dev/wire-up-rs
+    SOURCE_REF: 9ea0239d53a8111cab10292c52ca064bd66428e3
+
+jobs:
+    build:
+        name: Build v${{ matrix.version }}
+        runs-on: ubuntu-24.04-arm
+        timeout-minutes: 60
+        strategy:
+            matrix:
+                include:
+                    - version: 0.1.0
+                      failing: false
+                    - version: 0.1.1
+                      failing: false
+                    - version: 0.1.2
+                      failing: true
+        env:
+            CARGO_TERM_COLOR: always
+            CARGO_BUILD_BUILD_DIR: '{workspace-root}/target'
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  path: harness
+
+            - uses: actions/checkout@v4
+              with:
+                  repository: ${{ env.SOURCE_REPO }}
+                  ref: ${{ env.SOURCE_REF }}
+                  path: app
+
+            - name: Set the version
+              working-directory: app
+              run: |
+                  sed -i '0,/^version = /s/^version = .*/version = "${{ matrix.version }}"/' Cargo.toml
+                  grep -m1 '^version' Cargo.toml
+
+            - name: Add migrations that fail
+              if: matrix.failing
+              run: cp harness/migrations/*.rs app/database/migrations/
+
+            - uses: dtolnay/rust-toolchain@stable
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: app
+                  key: v${{ matrix.version }}
+
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 24
+
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version-file: app/package.json
+
+            - name: Build assets
+              working-directory: app
+              run: |
+                  bun install --frozen-lockfile
+                  bun run build
+
+            - name: Build the binary
+              working-directory: app
+              run: cargo build --release
+
+            - name: Package
+              working-directory: app
+              run: |
+                  mkdir -p package/public package/resources
+                  cp "$(find target -path '*/release/wireup' -type f | head -n 1)" package/wireup
+                  cp -R public/build package/public/build
+                  cp -R resources/views package/resources/views
+                  tar -czf wireup-aarch64-linux.tar.gz -C package .
+                  ls -la wireup-aarch64-linux.tar.gz
+
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: v${{ matrix.version }}
+                  path: app/wireup-aarch64-linux.tar.gz
+
+    publish:
+        name: Sign and publish
+        needs: build
+        runs-on: ubuntu-latest
+        env:
+            GH_TOKEN: ${{ github.token }}
+        steps:
+            - uses: actions/download-artifact@v4
+              with:
+                  path: releases
+
+            - name: Remove releases from earlier runs
+              run: |
+                  for tag in v0.1.0 v0.1.1 v0.1.2 v0.1.3; do
+                      gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes 2>/dev/null || true
+                  done
+
+            - name: Sign
+              run: |
+                  ssh-keygen -q -t ed25519 -N '' -C test-release -f trusted
+                  ssh-keygen -q -t ed25519 -N '' -C unknown-signer -f unknown
+                  mkdir -p signers
+                  echo "release@wire-up.dev namespaces=\"wireup-release\" $(cut -d' ' -f1,2 trusted.pub)" > signers/allowed_signers
+                  mkdir -p releases/v0.1.3
+                  cp releases/v0.1.1/wireup-aarch64-linux.tar.gz releases/v0.1.3/
+                  for tag in v0.1.0 v0.1.1 v0.1.2 v0.1.3; do
+                      key=trusted
+                      [ "$tag" = v0.1.3 ] && key=unknown
+                      (cd "releases/$tag" && sha256sum wireup-aarch64-linux.tar.gz > SHA256SUMS)
+                      printf '%s\n%s' "$tag" "$(cat "releases/$tag/SHA256SUMS")" > message
+                      ssh-keygen -q -Y sign -f "$key" -n wireup-release message
+                      mv message.sig "releases/$tag/SHA256SUMS.sig"
+                  done
+                  ssh-keygen -Y verify -f signers/allowed_signers -I release@wire-up.dev -n wireup-release -s releases/v0.1.1/SHA256SUMS.sig < <(printf '%s\n%s' v0.1.1 "$(cat releases/v0.1.1/SHA256SUMS)")
+                  rm trusted unknown
+
+            - name: Publish v0.1.0 and v0.1.1
+              run: |
+                  for tag in v0.1.0 v0.1.1; do
+                      gh release create "$tag" releases/$tag/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$tag" --notes "- Test release $tag."
+                      sleep 2
+                  done
+
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: later
+                  path: |
+                      releases/v0.1.2
+                      releases/v0.1.3
+
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: signers
+                  path: signers/allowed_signers
+
+    server:
+        name: Server test
+        needs: publish
+        runs-on: ubuntu-24.04-arm
+        timeout-minutes: 90
+        env:
+            GH_TOKEN: ${{ github.token }}
+        steps:
+            - uses: actions/checkout@v4
+
+            - uses: actions/download-artifact@v4
+              with:
+                  path: artifacts
+
+            - name: Run the server test
+              run: sudo --preserve-env=GH_TOKEN,GITHUB_REPOSITORY,GITHUB_SHA,GITHUB_STEP_SUMMARY bash server-test.sh "$PWD/artifacts"
+
+            - name: Collect logs
+              if: always()
+              run: |
+                  mkdir -p logs
+                  for unit in $(systemctl list-units --all --plain --no-legend 'wireup-*' | awk '{print $1}'); do
+                      sudo journalctl -u "$unit" --no-pager > "logs/$unit.log" 2>&1 || true
+                  done
+                  sudo cp /tmp/server-test/*.log logs/ 2>/dev/null || true
+                  sudo chown -R "$USER" logs
+
+            - uses: actions/upload-artifact@v4
+              if: always()
+              with:
+                  name: logs
+                  path: logs
