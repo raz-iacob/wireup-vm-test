@@ -1,0 +1,24 @@
+name: Install the public release
+
+on:
+    push:
+    workflow_dispatch:
+
+jobs:
+    install:
+        name: Install v0.1.0 from wire-up-dev/wire-up-rs
+        runs-on: ubuntu-24.04-arm
+        timeout-minutes: 30
+        steps:
+            - uses: actions/checkout@v4
+
+            - name: Install and check
+              run: sudo --preserve-env=GITHUB_STEP_SUMMARY bash install-release.sh v0.1.0
+
+            - name: Logs
+              if: always()
+              run: |
+                  for unit in $(systemctl list-units --all --plain --no-legend 'wireup-*' | awk '{print $1}'); do
+                      echo "== $unit"; sudo journalctl -u "$unit" --no-pager | tail -15
+                  done
+                  sudo cat /tmp/install-release/install-*.log 2>/dev/null | tail -40

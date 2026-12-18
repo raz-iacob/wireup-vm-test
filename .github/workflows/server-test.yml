@@ -1,7 +1,6 @@
 name: Server test
 
 on:
-    push:
     workflow_dispatch:
 
 permissions:
