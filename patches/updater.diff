@@ -1,5 +1,18 @@
+diff --git a/src/console/mod.rs b/src/console/mod.rs
+index 4286c80..48a9d6f 100644
+--- a/src/console/mod.rs
++++ b/src/console/mod.rs
+@@ -28,6 +28,8 @@
+ const FAILED_JOB_DAYS: i64 = 30;
+ 
+ pub fn stagger_minute(base_path: &Path) -> u32 {
++    let base_path = std::fs::canonicalize(base_path).unwrap_or_else(|_| base_path.to_path_buf());
++
+     crc32(base_path.to_string_lossy().as_bytes()) % 60
+ }
+ 
 diff --git a/src/services/updater.rs b/src/services/updater.rs
-index 73bbfdc..a39b421 100644
+index 73bbfdc..ea06239 100644
 --- a/src/services/updater.rs
 +++ b/src/services/updater.rs
 @@ -207,10 +207,10 @@ pub fn expected_checksum(checksums: &str, file: &str) -> Option<String> {
@@ -37,3 +50,12 @@ index 73bbfdc..a39b421 100644
          .await
          .map_err(|output| (failure(&label, output), None))?;
  
+@@ -508,7 +508,7 @@ async fn install(tag: &str) -> Result<(), (Failure, Option<String>)> {
+     let label = step(tag, "Backing up the database").await;
+     let dump = async {
+         let dump = backups::directory().join(format!(
+-            "db-backup-{}-before-{current}.{}",
++            "db-backup-{}-before-{tag}.{}",
+             backups::stamp(laravel::now().timestamp()),
+             backups::dump_extension()?
+         ));
